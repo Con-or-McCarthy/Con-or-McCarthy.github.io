@@ -141,10 +141,10 @@
       <label class="field">
         <span>Cards needed to win</span>
         <select id="opt-target">
-          <option value="5">5 &mdash; quick</option>
           <option value="10" selected>10 &mdash; standard</option>
           <option value="15">15 &mdash; long</option>
-          <option value="0">No limit</option>
+          <option value="25">25 &mdash; marathon</option>
+          <option value="0">No limit &mdash; vote for a final round</option>
         </select>
       </label>
       <label class="field">
@@ -152,6 +152,14 @@
         <select id="opt-naming">
           <option value="on" selected>Ask for title &amp; artist (tokens)</option>
           <option value="off">Timeline only</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Stealing</span>
+        <select id="opt-pvp">
+          <option value="off" selected>Off &mdash; nobody steals</option>
+          <option value="easy">Easy &mdash; name it when they can't, and the card is yours</option>
+          <option value="hard">Hard &mdash; only when they put it in the wrong gap</option>
         </select>
       </label>
     </div>
@@ -163,6 +171,18 @@
     <p class="fineprint" id="lobby-bank" hidden></p>
     <p class="fineprint" id="lobby-note">Waiting for players&hellip;</p>
     <button class="btn btn-ghost btn-sm" id="btn-leave-lobby">Leave room</button>
+  </section>
+</main>
+
+<!-- ─────────────────── Who's playing ─────────────────── -->
+<main id="screen-intro" class="screen" hidden>
+  <section class="setup-card setup-widest">
+    <h2>Who's playing</h2>
+    <p class="muted">Everyone has been dealt one song, free, with its year showing.
+      That record is your face for the rest of the match.</p>
+    <ul class="intro-grid" id="intro-grid"></ul>
+    <button class="btn btn-primary btn-lg" id="btn-intro-go">Begin the first round</button>
+    <p class="fineprint" id="intro-note"></p>
   </section>
 </main>
 
@@ -184,9 +204,9 @@
       <label class="field">
         <span>Cards needed to win</span>
         <select id="opt-target-solo">
-          <option value="5">5 &mdash; quick</option>
           <option value="10" selected>10 &mdash; standard</option>
           <option value="15">15 &mdash; long</option>
+          <option value="25">25 &mdash; marathon</option>
           <option value="0">No limit</option>
         </select>
       </label>
@@ -210,7 +230,17 @@
     <ol class="leaderboard" id="leaderboard"></ol>
   </section>
 
+  <section class="vote-bar" id="vote-bar" hidden aria-live="polite"></section>
+
   <section class="timeline-wrap" aria-label="Timeline">
+    <div class="turn-banner" id="turn-banner" hidden>
+      <div class="avatar avatar-md" id="turn-avatar"></div>
+      <div class="turn-who">
+        <strong id="turn-name">Your turn</strong>
+        <small id="turn-sub"></small>
+      </div>
+      <span class="final-flag" id="final-flag" hidden>Final round</span>
+    </div>
     <div class="timeline-head">
       <h2 id="timeline-owner">Your timeline</h2>
       <p class="hint" id="timeline-hint">Listen, then click the gap where the song belongs.</p>
@@ -238,15 +268,20 @@
       <div class="slot-status" id="slot-status">No gap chosen yet</div>
       <div class="naming" id="naming">
         <label class="field">
-          <span>Song title <em>(optional &mdash; earns a token)</em></span>
+          <span id="lab-title">Song title <em>(optional &mdash; earns a token)</em></span>
           <input type="text" id="in-title" autocomplete="off" spellcheck="false" placeholder="e.g. Blinding Lights">
         </label>
         <label class="field">
-          <span>Artist <em>(optional)</em></span>
+          <span id="lab-artist">Artist <em>(optional)</em></span>
           <input type="text" id="in-artist" autocomplete="off" spellcheck="false" placeholder="e.g. The Weeknd">
         </label>
       </div>
       <button class="btn btn-primary btn-lg" id="btn-submit" disabled>Submit</button>
+      <button class="btn btn-primary btn-lg" id="btn-guess" hidden>Lock in my guess</button>
+      <div class="steal-row">
+        <button class="btn btn-steal" id="btn-token-steal" hidden>Steal a card <em>(uses a token)</em></button>
+        <button class="btn btn-ghost btn-sm" id="btn-call-final" hidden>Call a final round</button>
+      </div>
       <button class="btn btn-ghost btn-sm" id="btn-skip" hidden>Skip their turn</button>
       <p class="fineprint" id="round-fineprint">Tip: <kbd>Space</kbd> play/pause &middot; <kbd>Enter</kbd> submit</p>
     </div>
@@ -258,7 +293,10 @@
   <div class="reveal" id="reveal">
     <div class="reveal-art"><img id="rv-art" alt="" width="200" height="200"></div>
     <div class="reveal-body">
-      <div class="rv-who" id="rv-who" hidden></div>
+      <div class="rv-who" id="rv-who" hidden>
+        <span class="avatar avatar-sm" id="rv-who-avatar"></span>
+        <span id="rv-who-name"></span>
+      </div>
       <div class="rv-year" id="rv-year">1984</div>
       <h3 class="rv-title" id="rv-title">Song</h3>
       <p class="rv-artist" id="rv-artist">Artist</p>
@@ -266,18 +304,65 @@
       <ul class="verdicts" id="verdicts"></ul>
       <div class="reveal-actions">
         <button class="btn btn-count" id="btn-count" hidden>Close enough &mdash; count mine as correct</button>
+        <p class="rv-guesses" id="rv-guesses" hidden></p>
         <button class="btn btn-primary btn-lg" id="btn-next">Next song</button>
       </div>
     </div>
   </div>
 </div>
 
+<!-- ─────────────────────── A card changes hands ─────────────────────── -->
+<div class="overlay" id="overlay-steal" hidden role="dialog" aria-modal="true" aria-labelledby="steal-title">
+  <div class="endcard stealcard">
+    <div class="steal-faces">
+      <div class="steal-face"><div class="avatar avatar-lg" id="steal-thief-av"></div>
+        <span id="steal-thief-name"></span></div>
+      <span class="steal-arrow" aria-hidden="true">←</span>
+      <div class="steal-face"><div class="avatar avatar-lg" id="steal-victim-av"></div>
+        <span id="steal-victim-name"></span></div>
+    </div>
+    <h2 id="steal-title">Card stolen</h2>
+    <p class="muted" id="steal-sub"></p>
+    <div class="steal-card-wrap" id="steal-card"></div>
+    <div id="steal-pick-wrap" hidden>
+      <p class="muted steal-pick-prompt" id="steal-pick-prompt">Pick the card you want.</p>
+      <div class="steal-pick" id="steal-pick"></div>
+    </div>
+    <button class="btn btn-primary btn-lg" id="btn-steal-ok">Carry on</button>
+  </div>
+</div>
+
 <!-- ─────────────────────── Game over ─────────────────────── -->
 <div class="overlay" id="overlay-end" hidden role="dialog" aria-modal="true" aria-labelledby="end-title">
-  <div class="endcard">
+  <div class="endcard endcard-win" id="end-victory" hidden>
+    <p class="win-kicker" id="win-kicker">Winner</p>
+    <div class="avatar avatar-xl" id="win-avatar"></div>
     <h2 id="end-title">Timeline complete</h2>
+    <p class="muted" id="win-sub"></p>
+    <button class="btn btn-primary btn-lg" id="btn-see-ranks">Final rankings</button>
+  </div>
+  <div class="endcard" id="end-ranks" hidden>
+    <h2 id="ranks-title">Final rankings</h2>
     <div class="end-stats" id="end-stats"></div>
+    <button class="btn" id="btn-export">Export the playlist</button>
     <button class="btn btn-primary btn-lg" id="btn-again">Play again</button>
+  </div>
+</div>
+
+<!-- ─────────────────────── Playlist export ─────────────────────── -->
+<div class="overlay" id="overlay-export" hidden role="dialog" aria-modal="true" aria-labelledby="exp-title">
+  <div class="endcard endcard-wide">
+    <h2 id="exp-title">The songs you heard</h2>
+    <p class="muted" id="exp-count"></p>
+    <div class="exp-actions">
+      <button class="btn" id="btn-exp-spotify">Make a Spotify playlist</button>
+      <button class="btn" id="btn-exp-ytm">Open in YouTube Music</button>
+      <button class="btn" id="btn-exp-copy">Copy the list</button>
+      <button class="btn" id="btn-exp-csv">Download a CSV</button>
+    </div>
+    <p class="fineprint" id="exp-note"></p>
+    <textarea class="exp-list" id="exp-list" readonly rows="8" spellcheck="false"></textarea>
+    <button class="btn btn-primary" id="btn-close-export">Done</button>
   </div>
 </div>
 
@@ -285,6 +370,11 @@
 <div class="overlay" id="overlay-settings" hidden role="dialog" aria-modal="true" aria-labelledby="set-title">
   <div class="endcard">
     <h2 id="set-title">Settings</h2>
+    <div class="set-room" id="set-room" hidden>
+      <span>Room code</span>
+      <b id="set-room-code">----</b>
+      <button class="btn btn-ghost btn-sm" id="btn-copy-room">Copy the link</button>
+    </div>
     <label class="field">
       <span>Preview length</span>
       <select id="opt-preview-len">

@@ -4,6 +4,9 @@
 
 const SDK = "https://www.gstatic.com/firebasejs/11.10.0";
 const ROOM_TTL_MS = 12 * 60 * 60 * 1000;      // rooms older than this are stale
+/* Six faces are what fits on the introduction screen two rows at a time, so
+   six is the cap for a room. */
+export const MAX_PLAYERS = 6;
 
 let fb = null;        // { app, db, api }
 
@@ -112,7 +115,7 @@ export class Room {
       seed: settings.seed,
       players: {
         [this.playerId]: {
-          id: this.playerId, name, order: 0, ready: true,
+          id: this.playerId, name, order: 0, ready: true, avatar: null,
           cards: [], tokens: 0, nameHits: 0, rounds: 0, online: true,
         },
       },
@@ -156,9 +159,12 @@ export class Room {
       const taken = Object.values(players).some(
         p => (p.name || "").toLowerCase() === name.toLowerCase());
       if (taken) throw new Error("Someone in this room is already using that name.");
+      if (Object.keys(players).length >= MAX_PLAYERS) {
+        throw new Error(`Room ${this.code} is full — ${MAX_PLAYERS} players is the most it takes.`);
+      }
       const order = Object.keys(players).length;
       await api.set(await this._ref(`players/${this.playerId}`), {
-        id: this.playerId, name, order, ready: false,
+        id: this.playerId, name, order, ready: false, avatar: null,
         cards: [], tokens: 0, nameHits: 0, rounds: 0, online: true,
       });
     } else {

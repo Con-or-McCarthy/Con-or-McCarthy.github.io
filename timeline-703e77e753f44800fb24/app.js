@@ -12,6 +12,7 @@ const el = (tag, cls, txt) => { const n = document.createElement(tag);
 const esc = s => String(s).replace(/[&<>"]/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const vals = o => Object.values(o || {});
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** Selects can hand back "" (and so NaN) if their value was set out of range;
  *  a NaN target would silently mean "no win condition". */
 const intOr = (v, fallback) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : fallback; };
@@ -27,6 +28,9 @@ const BY_ID = new Map(ALL_SONGS.map(s => [s.id, s]));
 
 const BANK_LABELS = { en: "English-language hits", es: "Spanish-language hits" };
 const DEFAULT_BANK = "en";
+/** Six faces fit the introduction screen two rows at a time; net.js keeps the
+ *  same number, and is the one that actually turns a seventh person away. */
+const MAX_PLAYERS = 6;
 
 /** Every deck there are songs for, in a fixed order, with a line about each. */
 const BANKS = Object.keys(BANK_LABELS)
@@ -74,7 +78,10 @@ const P = Object.assign({ previewLen: 0, volume: 0.8, strict: 0.82, bank: DEFAUL
 })());
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(P)); } catch (_) {} };
 
-let aliases = C.loadAliases();
+/* Wordings a player asked to have counted are no longer kept: "close enough"
+   is a one-off kindness now, not a permanent change to what the song is
+   called. Only whatever a room record already carries is still read. */
+let aliases = {};
 
 /* ─────────────────────────── state ─────────────────────────── */
 let G = null;            // the game, identical in shape for solo and multiplayer
@@ -87,10 +94,22 @@ let lastDeckIdx = -1;
 let endShownFor = null;
 let freshId = null;                 // card to animate in, once
 let seen = { phase: null, placed: null, owner: null };
+let endStage = "win";               // the winner alone, then the table
+let ytmStep = 0, spStep = 0;        // how far through the one-by-one exports
 
 const multiplayer = () => !!room;
 const isMine = () => !G || G.turn === myId;
 const isHost = () => !G || G.hostId === myId || !multiplayer();
+/** Stealing by naming needs naming switched on and a mode chosen. */
+const pvpMode = () => (multiplayer() && G && G.settings && G.settings.naming !== false
+                       && G.settings.pvp) || "off";
+const pvpOn = () => pvpMode() !== "off";
+const noLimit = () => !intOr(G && G.settings && G.settings.target, 10);
+const isFinalRound = () => !!(G && G.finalRound && (G.round || 1) >= G.finalRound);
+/** Who may move the game on from a popup everyone is looking at. */
+const canAdvance = () => !multiplayer() || isHost() ||
+  (G && G.result && G.result.by === myId) ||
+  (G && G.steal && G.steal.byId === myId);
 
 function deck() {
   const bank = gameBank();
@@ -109,6 +128,38 @@ const cardsOf = p => cardIds(p).map(id => BY_ID.get(id)).filter(Boolean);
 const placedCount = p => Math.max(0, cardIds(p).length - 1);
 /** Whose board is on screen: the player taking their turn. */
 const focusPlayer = () => player(G && G.turn) || player(myId);
+
+/* ──────────────────── faces ────────────────────
+   The record a player is dealt at the start is their picture for the rest of
+   the match. It is kept in its own field rather than read off cards[0],
+   because cards change hands once stealing is on and a face should not
+   travel with them. */
+const avatarSong = p => (p && p.avatar) ? BY_ID.get(p.avatar) : null;
+
+function fillAvatar(node, p, turn) {
+  if (!node) return node;
+  node.classList.toggle("is-turn", !!turn);
+  const song = avatarSong(p);
+  const name = (p && p.name) || "?";
+  const letter = () => el("span", "av-letter", name.slice(0, 1).toUpperCase());
+  node.title = song ? `${name} — ${song.title}, ${song.artist} (${song.year})` : name;
+  node.innerHTML = "";
+  if (song && song.art) {
+    const img = el("img");
+    img.src = song.art; img.alt = ""; img.loading = "lazy";
+    img.addEventListener("error", () => {
+      img.remove();
+      if (!node.firstChild) node.appendChild(letter());
+    });
+    node.appendChild(img);
+  } else {
+    node.appendChild(letter());
+  }
+  return node;
+}
+
+const avatarNode = (p, size, turn) =>
+  fillAvatar(el("div", `avatar avatar-${size}`), p, turn);
 
 /** Answers this room has agreed to accept, plus this device's own. */
 function aliasFor(songId) {
@@ -132,7 +183,7 @@ async function mutate(fn) {
 
 /* ─────────────────────────── screens ─────────────────────────── */
 const SCREENS = ["screen-mode", "screen-join", "screen-rejoin", "screen-lobby",
-                 "screen-setup", "screen-game"];
+                 "screen-intro", "screen-setup", "screen-game"];
 function show(id) {
   for (const s of SCREENS) $(s).hidden = s !== id;
   $("stats").hidden = id !== "screen-game";
@@ -168,13 +219,15 @@ function startSolo() {
                 naming: $("opt-naming-solo").value === "on",
                 bank: bankOr($("opt-bank-solo").value).id },
     players: { solo: { id: "solo", name: "You", order: 0, cards: [], tokens: 0,
-                       nameHits: 0, rounds: 0, streak: 0, best: 0, online: true } },
+                       nameHits: 0, rounds: 0, streak: 0, best: 0, online: true,
+                       avatar: null } },
     deckIdx: 0, pick: null, result: null, aliases: {},
   };
   P.bank = G.settings.bank;
   savePrefs();
   const first = deck()[0];
   G.players.solo.cards = [first.id];
+  G.players.solo.avatar = first.id;
   G.deckIdx = 1;
   endShownFor = null;
 
@@ -400,6 +453,9 @@ async function joinAsNewPlayer() {
             q => (q.name || "").toLowerCase() === name.toLowerCase() && q.id !== myId)) {
         throw new Error("Someone in this room is already using that name.");
       }
+      if (!players[myId] && Object.keys(players).length >= MAX_PLAYERS) {
+        throw new Error(`This room is full — ${MAX_PLAYERS} players is the most it takes.`);
+      }
       // Deal from the far end of the deck, so the song currently being played
       // and the ones queued behind it are left alone.
       const d = C.seededShuffle(songs, cur.seed);
@@ -413,7 +469,7 @@ async function joinAsNewPlayer() {
       }
       const order = Math.max(-1, ...Object.values(players).map(q => q.order || 0)) + 1;
       players[myId] = {
-        id: myId, name, order, ready: true,
+        id: myId, name, order, ready: true, avatar: card ? card.id : null,
         cards: card ? [card.id] : [], tokens: 0, nameHits: 0, rounds: 0, online: true,
       };
       return cur;
@@ -468,6 +524,13 @@ async function leaveRoom(msg) {
   if (msg) joinError(msg);
 }
 
+const lobbySettings = () => ({
+  target: intOr($("opt-target").value, 10),
+  naming: $("opt-naming").value === "on",
+  pvp: $("opt-pvp").value || "off",
+  bank: bankOr($("opt-bank").value).id,
+});
+
 function renderLobby() {
   const ps = playerList();
   const list = $("lobby-players");
@@ -475,6 +538,7 @@ function renderLobby() {
   for (const p of ps) {
     const li = el("li", "lobby-player" + (p.id === myId ? " is-me" : ""));
     li.appendChild(el("span", "dot" + (p.online ? " on" : "")));
+    if (p.avatar) li.appendChild(avatarNode(p, "sm"));
     li.appendChild(el("span", "lp-name", p.name + (p.id === G.hostId ? " (host)" : "")));
     li.appendChild(el("span", "lp-state" + (p.ready ? " ready" : ""), p.ready ? "ready" : "not ready"));
     list.appendChild(li);
@@ -489,6 +553,8 @@ function renderLobby() {
   if (host) {
     $("opt-target").value = String((G.settings && G.settings.target) ?? 10);
     $("opt-naming").value = (G.settings && G.settings.naming) === false ? "off" : "on";
+    $("opt-pvp").value = (G.settings && G.settings.pvp) || "off";
+    $("opt-pvp").parentElement.hidden = (G.settings && G.settings.naming) === false;
     fillBankSelect($("opt-bank"), G.settings && G.settings.bank);
   }
   // everyone else is told which deck they are in for
@@ -500,11 +566,12 @@ function renderLobby() {
   const allReady = online.length > 0 && online.every(p => p.ready);
   $("btn-begin").hidden = !host;
   $("btn-begin").disabled = !allReady || online.length < 1;
-  $("lobby-note").textContent = !host
+  const full = ps.length >= MAX_PLAYERS ? ` Room full — ${MAX_PLAYERS} is the most it takes.` : "";
+  $("lobby-note").textContent = (!host
     ? (allReady ? `Waiting for ${player(G.hostId) ? player(G.hostId).name : "the host"} to begin…`
                 : "Waiting for everyone to be ready…")
     : allReady ? `${online.length} player${online.length > 1 ? "s" : ""} ready — press Begin.`
-               : "Everyone needs to tap “I'm ready”.";
+               : "Everyone needs to tap “I'm ready”.") + full;
 }
 
 async function toggleReady() {
@@ -514,30 +581,72 @@ async function toggleReady() {
 }
 
 async function beginGame() {
-  const target = intOr($("opt-target").value, 10);
-  const naming = $("opt-naming").value === "on";
-  const bank = bankOr($("opt-bank").value).id;
-  P.bank = bank;
+  const set = lobbySettings();
+  P.bank = set.bank;
   savePrefs();
   await mutate(cur => {
-    const ps = vals(cur.players).filter(p => p.online).sort((a, b) => a.order - b.order);
+    const ps = vals(cur.players).filter(p => p.online)
+      .sort((a, b) => a.order - b.order).slice(0, MAX_PLAYERS);
     if (!ps.length) return cur;
-    const d = C.seededShuffle(songsFor(bank), cur.seed);
+    const d = C.seededShuffle(songsFor(set.bank), cur.seed);
     ps.forEach((p, i) => {
       cur.players[p.id].order = i;
       cur.players[p.id].cards = [d[i].id];
+      cur.players[p.id].avatar = d[i].id;
       cur.players[p.id].tokens = 0;
       cur.players[p.id].nameHits = 0;
       cur.players[p.id].rounds = 0;
+      cur.players[p.id].streak = 0;
     });
-    for (const p of vals(cur.players)) if (!p.online) delete cur.players[p.id];
-    cur.settings = Object.assign({}, cur.settings, { target, naming, bank });
+    const keep = new Set(ps.map(p => p.id));
+    for (const p of vals(cur.players)) if (!keep.has(p.id)) delete cur.players[p.id];
+    cur.settings = Object.assign({}, cur.settings, set);
     cur.deckIdx = ps.length;
     cur.turn = ps[0].id;
     cur.round = 1;
-    cur.phase = "playing";
+    // Everybody looks at who they are before the first clip plays.
+    cur.phase = "intro";
     cur.pick = null;
     cur.result = null;
+    cur.guesses = null;
+    cur.guessSeq = 0;
+    cur.steal = null;
+    cur.tokenSteal = null;
+    cur.vote = null;
+    cur.voteRound = null;
+    cur.finalRound = null;
+    cur.winnerId = null;
+    return cur;
+  });
+}
+
+/** The introduction screen: everyone's name beside the record they were dealt. */
+function renderIntro() {
+  const ps = playerList();
+  const ul = $("intro-grid");
+  ul.innerHTML = "";
+  for (const p of ps) {
+    const li = el("li", (p.id === myId ? "is-me " : "") + (p.order === 0 ? "is-first" : ""));
+    li.appendChild(avatarNode(p, "lg"));
+    li.appendChild(el("div", "intro-name", p.name + (p.id === myId ? " (you)" : "")));
+    const song = avatarSong(p);
+    li.appendChild(el("div", "intro-song", song ? `${song.title} — ${song.artist}` : "no card"));
+    if (p.order === 0) li.appendChild(el("div", "intro-tag", "plays first"));
+    ul.appendChild(li);
+  }
+  ul.className = "intro-grid cols-" + Math.min(3, Math.max(1, ps.length));
+  const host = isHost();
+  $("btn-intro-go").hidden = !host;
+  const names = ps.length === 1 ? "" : ` ${ps[0].name} plays first.`;
+  $("intro-note").textContent = host
+    ? `Everyone is looking at this.${names} Start when they have all had a look.`
+    : `Waiting for ${(player(G.hostId) || {}).name || "the host"} to start the first round.${names}`;
+}
+
+async function startFirstRound() {
+  await mutate(cur => {
+    if (cur.phase !== "intro") return cur;
+    cur.phase = "playing";
     return cur;
   });
 }
@@ -588,28 +697,128 @@ async function submit() {
   });
 }
 
+/* ──────────────────── stealing by naming ────────────────────
+   While a round is live, everybody else can try to name the song as well.
+   Nothing is said about whether they were right until the reveal, and the
+   order the database accepted the guesses in decides who was first — a clock
+   reading would differ from device to device. */
+const guessTyped = () => !!($("in-title").value.trim() || $("in-artist").value.trim());
+
+async function submitGuess() {
+  if (!G || G.phase !== "playing" || isMine() || !pvpOn()) return;
+  const song = currentSong();
+  if (!song || !player(myId)) return;
+  const titleIn = $("in-title").value.trim();
+  const artistIn = $("in-artist").value.trim();
+  if (!titleIn && !artistIn) return;
+  const v = C.judgeName({ song, titleIn, artistIn, strict: P.strict, alias: aliasFor(song.id) });
+  const idx = G.deckIdx;
+  await mutate(cur => {
+    if (cur.phase !== "playing" || cur.turn === myId) return cur;
+    if ((cur.deckIdx | 0) !== (idx | 0)) return cur;       // the round moved on
+    const g = cur.guesses || (cur.guesses = {});
+    const prev = g[myId];
+    if (prev && prev.ok) return cur;                        // already home
+    cur.guessSeq = (cur.guessSeq || 0) + 1;
+    g[myId] = { id: myId, ok: v.ok, order: cur.guessSeq,
+                tries: ((prev && prev.tries) || 0) + 1 };
+    return cur;
+  });
+}
+
+/* ──────────────────── stealing with a token ────────────────────
+   Spending a token interrupts whoever is playing: everybody sees the popup,
+   and the thief picks which card to lift off their timeline. */
+async function startTokenSteal() {
+  if (!G || G.phase !== "playing" || isMine() || !multiplayer()) return;
+  await mutate(cur => {
+    if (cur.phase !== "playing" || cur.tokenSteal) return cur;
+    const me = cur.players[myId], victim = cur.players[cur.turn];
+    if (!me || !victim || me.id === victim.id) return cur;
+    if ((me.tokens || 0) < 1 || !vals(victim.cards).length) return cur;
+    me.tokens = (me.tokens || 0) - 1;
+    cur.tokenSteal = { byId: myId, fromId: victim.id, songId: null };
+    return cur;
+  });
+}
+
+async function takeCard(songId) {
+  await mutate(cur => {
+    const ts = cur.tokenSteal;
+    if (!ts || ts.byId !== myId || ts.songId) return cur;
+    const victim = cur.players[ts.fromId], thief = cur.players[ts.byId];
+    if (!victim || !thief || !vals(victim.cards).includes(songId)) return cur;
+    victim.cards = vals(victim.cards).filter(id => id !== songId);
+    thief.cards = vals(thief.cards).concat([songId]);
+    ts.songId = songId;
+    return cur;
+  });
+}
+
+async function endTokenSteal() {
+  await mutate(cur => {
+    if (cur.tokenSteal && !cur.tokenSteal.songId && cur.tokenSteal.byId !== myId) return cur;
+    cur.tokenSteal = null;
+    return cur;
+  });
+}
+
+/* ──────────────────── calling a final round ────────────────────
+   Only for a game with no card target. Two thirds of the room has to agree,
+   and the round that agreement lands in is not the one that ends it — the
+   next one is, so everybody gets the same number of turns. */
+function tallyVote(cur) {
+  const v = cur.vote;
+  if (!v || v.result) return cur;
+  const online = vals(cur.players).filter(p => p.online !== false).length;
+  const need = C.votesNeeded(online);
+  const cast = vals(v.votes);
+  const yes = cast.filter(Boolean).length;
+  const no = cast.length - yes;
+  v.need = need;
+  if (yes >= need) {
+    v.result = "passed";
+    cur.finalRound = (cur.round || 1) + 1;
+  } else if (no > online - need) {
+    v.result = "failed";
+  }
+  return cur;
+}
+
+async function callFinalVote() {
+  await mutate(cur => {
+    if (cur.phase !== "playing" || cur.finalRound) return cur;
+    if (intOr(cur.settings && cur.settings.target, 10)) return cur;
+    if (!cur.players[myId]) return cur;
+    if (cur.voteRound === (cur.round || 1)) return cur;      // one call a round
+    cur.voteRound = cur.round || 1;
+    cur.vote = { by: myId, round: cur.round || 1, votes: { [myId]: true }, result: null };
+    return tallyVote(cur);
+  });
+}
+
+async function castVote(yes) {
+  await mutate(cur => {
+    const v = cur.vote;
+    if (!v || v.result || !cur.players[myId]) return cur;
+    if (v.votes && v.votes[myId] != null) return cur;
+    (v.votes = v.votes || {})[myId] = !!yes;
+    return tallyVote(cur);
+  });
+}
+
 async function countAsCorrect() {
   if (!G || G.phase !== "revealed") return;
   const r = G.result;
   if (!r || r.by !== myId || !C.hasNearMiss(r, G.settings.naming !== false)) return;
-  const song = BY_ID.get(r.songId);
 
-  if (r.titleIn && !r.titleOk) aliases = C.addAlias(aliases, song.id, "t", r.titleIn);
-  if (r.artistIn && !r.artistOk) aliases = C.addAlias(aliases, song.id, "a", r.artistIn);
-
+  // Nothing is written down: being lenient once does not change the game for
+  // every round afterwards, which is the point of the button.
   await mutate(cur => {
     const res = cur.result;
     if (!res || res.overridden) return cur;
-    const shared = (cur.aliases = cur.aliases || {});
-    const e = (shared[res.songId] = shared[res.songId] || { t: [], a: [] });
-    if (res.titleIn && !res.titleOk) {
-      e.t = vals(e.t).concat([res.titleIn]);
-      res.titleOk = true; res.overrodeTitle = true;
-    }
-    if (res.artistIn && !res.artistOk) {
-      e.a = vals(e.a).concat([res.artistIn]);
-      res.artistOk = true; res.overrodeArtist = true;
-    }
+    if (res.titleIn && !res.titleOk) { res.titleOk = true; res.overrodeTitle = true; }
+    if (res.artistIn && !res.artistOk) { res.artistOk = true; res.overrodeArtist = true; }
     res.overridden = true;
     if (res.titleOk && res.artistOk && !res.named) {
       res.named = true;
@@ -621,15 +830,39 @@ async function countAsCorrect() {
   });
 }
 
+/** Most cards, then most tokens — used when a final round runs out rather
+ *  than somebody reaching a target. */
+const byScore = (a, b) => Math.max(0, vals(b.cards).length - 1) - Math.max(0, vals(a.cards).length - 1)
+  || (b.tokens || 0) - (a.tokens || 0) || (a.order || 0) - (b.order || 0);
+
 async function nextTurn() {
   await mutate(cur => {
-    if (cur.phase !== "revealed") return cur;
+    if (cur.phase === "revealed") {
+      // Settled here rather than at submit time, so a "close enough" the turn
+      // player has just pressed counts before the card is taken off them.
+      const w = C.stealWinner({ result: cur.result, guesses: cur.guesses,
+                                mode: (cur.settings && cur.settings.pvp) || "off" });
+      const r = cur.result;
+      if (w && r && cur.players[w.id] && cur.players[r.by]) {
+        const victim = cur.players[r.by], thief = cur.players[w.id];
+        if (r.yearOk) victim.cards = vals(victim.cards).filter(id => id !== r.songId);
+        thief.cards = vals(thief.cards).concat([r.songId]);
+        cur.steal = { kind: "name", byId: w.id, fromId: r.by,
+                      songId: r.songId, hadIt: !!r.yearOk };
+        cur.phase = "stolen";
+        return cur;
+      }
+    } else if (cur.phase !== "stolen") return cur;
+
     const ps = vals(cur.players).filter(p => p.online !== false).sort((a, b) => a.order - b.order);
     if (!ps.length) return cur;
     const target = intOr(cur.settings && cur.settings.target, 10);
-    const done = target ? ps.find(p => Math.max(0, vals(p.cards).length - 1) >= target) : null;
+    const done = target ? ps.slice().sort(byScore)
+      .find(p => Math.max(0, vals(p.cards).length - 1) >= target) : null;
     cur.result = null;
     cur.pick = null;
+    cur.steal = null;
+    cur.guesses = null;
     cur.deckIdx = (cur.deckIdx || 0) + 1;
     if (done) {
       cur.phase = "finished";
@@ -639,7 +872,17 @@ async function nextTurn() {
     const i = ps.findIndex(p => p.id === cur.turn);
     const nextP = ps[(i + 1) % ps.length];
     cur.turn = nextP.id;
-    if (i + 1 >= ps.length) cur.round = (cur.round || 1) + 1;
+    if (i + 1 >= ps.length) {
+      cur.round = (cur.round || 1) + 1;
+      if (cur.finalRound && cur.round > cur.finalRound) {
+        cur.phase = "finished";
+        cur.winnerId = (ps.slice().sort(byScore)[0] || {}).id || null;
+        return cur;
+      }
+    }
+    // A vote that was settled, or one the round has moved past because
+    // somebody never answered it, comes off the screen.
+    if (cur.vote && (cur.vote.result || (cur.vote.round || 0) < (cur.round || 1))) cur.vote = null;
     cur.phase = "playing";
     return cur;
   });
@@ -654,7 +897,16 @@ async function skipTurn() {
     const i = ps.findIndex(p => p.id === cur.turn);
     cur.turn = ps[(i + 1) % ps.length].id;
     cur.pick = null;
+    cur.guesses = null;
+    cur.tokenSteal = null;
     cur.deckIdx = (cur.deckIdx || 0) + 1;
+    if (i + 1 >= ps.length) {
+      cur.round = (cur.round || 1) + 1;
+      if (cur.finalRound && cur.round > cur.finalRound) {
+        cur.phase = "finished";
+        cur.winnerId = (ps.slice().sort(byScore)[0] || {}).id || null;
+      }
+    }
     return cur;
   });
 }
@@ -662,8 +914,19 @@ async function skipTurn() {
 /* ═══════════════════════ RENDERING ═══════════════════════ */
 function render() {
   if (!G) return;
-  if (G.phase === "lobby") { show("screen-lobby"); renderLobby(); return; }
-  if ($("screen-game").hidden && G.phase !== "lobby") show("screen-game");
+  if (G.phase === "lobby") {
+    lastDeckIdx = -1;
+    show("screen-lobby"); renderLobby();
+    $("overlay").hidden = $("overlay-end").hidden = $("overlay-steal").hidden = true;
+    return;
+  }
+  if (G.phase === "intro") {
+    lastDeckIdx = -1;
+    show("screen-intro"); renderIntro();
+    $("overlay").hidden = $("overlay-end").hidden = $("overlay-steal").hidden = true;
+    return;
+  }
+  if ($("screen-game").hidden) show("screen-game");
 
   // A card drops in on the render right after it is placed — which only
   // reads as a placement while the same timeline is still on screen, so in
@@ -679,9 +942,12 @@ function render() {
   };
 
   renderLeaderboard();
+  renderTurnBanner();
+  renderVoteBar();
   renderTimeline();
   renderRoundPanel();
   renderStats();
+  renderStealOverlay();
 
   if (G.phase === "revealed" && G.result) showReveal(G.result);
   else $("overlay").hidden = true;
@@ -713,6 +979,7 @@ function renderLeaderboard() {
     const li = el("li", "lb" + (p.id === G.turn ? " lb-turn" : "") +
                         (p.id === myId ? " lb-me" : "") + (p.online ? "" : " lb-off"));
     const nm = el("span", "lb-name", p.name);
+    nm.prepend(avatarNode(p, "xs", p.id === G.turn));
     if (p.id === G.turn) nm.prepend(Object.assign(el("span", "lb-arrow", "▶"), {}));
     li.appendChild(nm);
     const sc = el("span", "lb-score");
@@ -724,13 +991,75 @@ function renderLeaderboard() {
   }
 }
 
+function renderTurnBanner() {
+  const b = $("turn-banner");
+  b.hidden = !multiplayer();
+  if (b.hidden) return;
+  const owner = focusPlayer();
+  fillAvatar($("turn-avatar"), owner, true);
+  $("turn-name").textContent = !owner ? ""
+    : owner.id === myId ? "Your turn" : `${owner.name}'s turn`;
+  const bits = [`Round ${G.round || 1}`];
+  if (owner) bits.push(plural(placedCount(owner), "card"), plural(owner.tokens || 0, "token"));
+  if (owner && !owner.online) bits.push("dropped out");
+  $("turn-sub").textContent = bits.join(" · ");
+  $("final-flag").hidden = !isFinalRound();
+}
+
+/** The standing of a final-round vote, for everybody. */
+function renderVoteBar() {
+  const bar = $("vote-bar");
+  const v = G.vote;
+  if (!multiplayer() || !v) {
+    bar.hidden = !(multiplayer() && G.finalRound);
+    if (!bar.hidden) {
+      bar.className = "vote-bar passed";
+      bar.innerHTML = "";
+      bar.appendChild(el("span", "vote-text", isFinalRound()
+        ? "This is the final round — most cards wins."
+        : `Carried by vote: round ${G.finalRound} is the last one.`));
+    }
+    return;
+  }
+  bar.hidden = false;
+  bar.className = "vote-bar" + (v.result ? " " + v.result : "");
+  bar.innerHTML = "";
+  const caller = player(v.by);
+  const votes = v.votes || {};
+  const cast = vals(votes);
+  const yes = cast.filter(Boolean).length;
+  const online = playerList().filter(p => p.online !== false).length;
+  const need = v.need || C.votesNeeded(online);
+  const txt = el("span", "vote-text");
+  if (v.result === "passed") {
+    txt.innerHTML = `Carried — <b>round ${esc(String(G.finalRound || ""))}</b> is the last one.`;
+  } else if (v.result === "failed") {
+    txt.textContent = "Not carried — the game goes on.";
+  } else {
+    txt.innerHTML = `<b>${esc(caller ? caller.name : "Someone")}</b> wants the next round to be the last.`;
+  }
+  bar.appendChild(txt);
+  bar.appendChild(el("span", "vote-tally", `${yes} of ${need} needed · ${cast.length}/${online} voted`));
+  if (!v.result && player(myId) && votes[myId] == null) {
+    const yesB = el("button", "btn btn-sm btn-primary", "Yes");
+    yesB.type = "button";
+    yesB.addEventListener("click", () => castVote(true));
+    const noB = el("button", "btn btn-sm", "No");
+    noB.type = "button";
+    noB.addEventListener("click", () => castVote(false));
+    bar.append(yesB, noB);
+  } else if (!v.result) {
+    bar.appendChild(el("span", "vote-tally", votes[myId] ? "you said yes" : "you said no"));
+  }
+}
+
 function renderTimeline() {
   const owner = focusPlayer();
   const tl = $("timeline");
   tl.innerHTML = "";
   if (!owner) return;
   const board = boardOf(owner);
-  const starterId = cardIds(owner)[0];
+  const starterId = owner.avatar || cardIds(owner)[0];
   const mine = isMine() && G.phase === "playing";
   tl.classList.toggle("disabled", !mine);
 
@@ -777,17 +1106,46 @@ function renderRoundPanel() {
   const owner = focusPlayer();
   const mine = isMine();
   const playing = G.phase === "playing";
+  const me = player(myId);
+  const pvp = pvpOn();
+  /* Everyone who is not playing may type the song in, and takes the card off
+     the player whose turn it is if they fumble it. */
+  const canGuess = pvp && playing && !mine && !!me;
+  const myGuess = (G.guesses || {})[myId];
 
-  $("naming").hidden = !naming || !mine;
-  $("in-title").disabled = $("in-artist").disabled = !mine;
+  $("naming").hidden = !naming || (!mine && !canGuess);
+  $("in-title").disabled = $("in-artist").disabled = !(mine || canGuess);
+  $("lab-title").innerHTML = mine
+    ? "Song title <em>(optional — earns a token)</em>"
+    : "Song title <em>(to steal the card)</em>";
+  $("lab-artist").innerHTML = mine ? "Artist <em>(optional)</em>"
+                                   : "Artist <em>(both have to be right)</em>";
   $("btn-submit").hidden = !mine;
   $("btn-submit").disabled = !playing || G.pick == null;
+  $("btn-guess").hidden = !canGuess;
+  $("btn-guess").disabled = !!(myGuess && myGuess.ok) || !guessTyped();
+  $("btn-guess").textContent = !myGuess ? "Lock in my guess"
+    : myGuess.ok ? "Locked in ✓" : "That wasn't it — try again";
+  $("btn-guess").classList.toggle("btn-primary", !(myGuess && myGuess.ok));
+
+  $("btn-token-steal").hidden = !(multiplayer() && playing && !mine && me &&
+    (me.tokens || 0) > 0 && owner && cardIds(owner).length && !G.tokenSteal);
+  $("btn-call-final").hidden = !(multiplayer() && playing && noLimit() && me &&
+    !G.finalRound && G.voteRound !== (G.round || 1));
   $("btn-skip").hidden = !(multiplayer() && playing && !mine && owner && !owner.online);
 
+  const guessCount = vals(G.guesses).length;
   const st = $("slot-status");
   if (!playing) {
     st.className = "slot-status";
     st.textContent = "Revealed — see the card.";
+  } else if (canGuess) {
+    st.className = "slot-status" + (myGuess && myGuess.ok ? " set" : "");
+    st.textContent = myGuess && myGuess.ok
+      ? `You have named it. If ${owner ? owner.name : "they"} ${
+          pvpMode() === "hard" ? "puts it in the wrong gap" : "cannot name it"}, the card is yours.`
+      : `Name it before ${owner ? owner.name + " submits" : "they submit"} — if they ${
+          pvpMode() === "hard" ? "misplace it" : "cannot name it"}, you take the card.`;
   } else if (G.pick != null) {
     st.className = "slot-status set";
     st.innerHTML = "";
@@ -801,14 +1159,17 @@ function renderRoundPanel() {
 
   const cards = owner ? boardOf(owner).length : 0;
   $("timeline-hint").innerHTML = !mine
-    ? `It's <strong>${esc(owner ? owner.name : "")}</strong>'s turn — everyone watches.`
+    ? (pvp ? "Name the song yourself and the card can be yours." : "Everyone watches.")
     : cards > 1
       ? `Pick the gap where this song belongs — <strong>${cards}</strong> cards on the board.`
       : "Listen, then choose: <strong>before</strong> or <strong>after</strong> the song you were dealt.";
 
-  $("round-fineprint").innerHTML = multiplayer()
-    ? "The clip plays on your own device — press play whenever you like."
-    : "Tip: <kbd>Space</kbd> play/pause &middot; <kbd>Enter</kbd> submit";
+  $("round-fineprint").innerHTML = !multiplayer()
+    ? "Tip: <kbd>Space</kbd> play/pause &middot; <kbd>Enter</kbd> submit"
+    : guessCount && playing
+      ? `The clip plays on your own device. <strong>${guessCount}</strong> ${
+          guessCount === 1 ? "player has" : "players have"} locked in a guess.`
+      : "The clip plays on your own device — press play whenever you like.";
 }
 
 /* ─────────────────────── reveal ─────────────────────── */
@@ -829,15 +1190,24 @@ function showReveal(r) {
   art.onerror = () => { art.style.visibility = "hidden"; };
 
   $("rv-who").hidden = !multiplayer();
-  $("rv-who").textContent = who ? (who.id === myId ? "Your guess" : `${who.name}'s guess`) : "";
+  if (multiplayer()) {
+    fillAvatar($("rv-who-avatar"), who);
+    $("rv-who-name").textContent = who ? (who.id === myId ? "Your guess" : `${who.name}'s guess`) : "";
+  }
   $("rv-year").textContent = song.year;
   $("rv-title").textContent = song.title;
   $("rv-artist").textContent = song.artist;
   $("rv-album").textContent = song.album ? `from ${song.album}` : "";
 
   renderVerdicts(r, song, who);
-  const mineTurn = r.by === myId;
-  $("btn-next").hidden = multiplayer() && !mineTurn && !isHost();
+  // How many were naming along is worth saying; who got it right is not, or
+  // the steal popup would have nothing left to announce.
+  const others = vals(G.guesses).filter(g => g.id !== r.by).length;
+  $("rv-guesses").hidden = !others;
+  $("rv-guesses").textContent = others
+    ? `${plural(others, "other player")} had a go at naming it.`
+    : "";
+  $("btn-next").hidden = !canAdvance();
   $("btn-next").textContent = "Next song";
   $("overlay").hidden = false;
   if (!$("btn-next").hidden) $("btn-next").focus();
@@ -868,7 +1238,7 @@ function renderVerdicts(r, song, who) {
     } else if (r.named && !r.yearOk) {
       v.appendChild(verdict("skip", "–", "Named it, but the year was wrong — no token."));
     }
-    if (r.overridden) v.appendChild(verdict("skip", "✎", "Saved — that wording counts for this song from now on."));
+    if (r.overridden) v.appendChild(verdict("skip", "✎", "Counted for this round only — nothing is written down."));
   }
   if (song.chartYear && song.chartYear !== song.year) {
     v.appendChild(verdict("skip", "ⓘ", `Released ${song.year}; peaked on the ${song.chartYear} year-end chart.`));
@@ -876,28 +1246,123 @@ function renderVerdicts(r, song, who) {
   $("btn-count").hidden = !(r.by === myId && C.hasNearMiss(r, naming));
 }
 
+/* ─────────────────── a card changes hands ───────────────────
+   One popup covers both ways it happens: named off somebody, or lifted with
+   a token. The thief picks the card in the token case, so the same dialog is
+   the picker as well. */
+function renderStealOverlay() {
+  const ts = G.tokenSteal || null;
+  const st = G.phase === "stolen" ? G.steal : null;
+  const show = !!(ts || st);
+  $("overlay-steal").hidden = !show;
+  if (!show) return;
+
+  const kind = ts ? "token" : "name";
+  const thief = player(ts ? ts.byId : st.byId);
+  const victim = player(ts ? ts.fromId : st.fromId);
+  const songId = ts ? ts.songId : st.songId;
+  const song = songId ? BY_ID.get(songId) : null;
+  const meThief = thief && thief.id === myId;
+
+  fillAvatar($("steal-thief-av"), thief, true);
+  fillAvatar($("steal-victim-av"), victim);
+  $("steal-thief-name").textContent = thief ? (meThief ? "You" : thief.name) : "";
+  $("steal-victim-name").textContent = victim ? (victim.id === myId ? "You" : victim.name) : "";
+
+  const them = victim ? (victim.id === myId ? "your" : `${victim.name}'s`) : "their";
+  const they = thief ? (meThief ? "You" : thief.name) : "Someone";
+  if (kind === "name") {
+    $("steal-title").textContent = `${they} stole ${them} card by guessing the song`;
+    $("steal-sub").textContent = st.hadIt
+      ? "It was placed right, and then taken straight off the timeline."
+      : "They could not place it, so the card goes to whoever named it first.";
+  } else if (!songId) {
+    $("steal-title").textContent = `${they} ${meThief ? "are" : "is"} stealing ${them} card using a token`;
+    $("steal-sub").textContent = meThief
+      ? "A token buys you one card off their timeline."
+      : `Waiting for ${thief ? thief.name : "them"} to choose.`;
+  } else {
+    $("steal-title").textContent = `${they} took ${them} card`;
+    $("steal-sub").textContent = "A token well spent.";
+  }
+
+  const cardWrap = $("steal-card");
+  cardWrap.innerHTML = "";
+  if (song) cardWrap.appendChild(cardNode(song, false, true));
+
+  const picking = kind === "token" && !songId;
+  $("steal-pick-wrap").hidden = !picking;
+  if (picking) {
+    const pick = $("steal-pick");
+    pick.innerHTML = "";
+    for (const c of boardOf(victim)) {
+      const b = el("button", "pick-card");
+      b.type = "button";
+      b.appendChild(cardNode(c, c.id === (victim.avatar || ""), false));
+      b.disabled = !meThief;
+      if (meThief) b.addEventListener("click", () => takeCard(c.id));
+      pick.appendChild(b);
+    }
+    $("steal-pick-prompt").textContent = meThief
+      ? "Tap the card you are taking."
+      : `${victim ? victim.name : "Their"} timeline, waiting to be raided.`;
+  }
+
+  const ok = $("btn-steal-ok");
+  ok.hidden = picking || (kind === "name" && !canAdvance());
+  ok.textContent = kind === "name" ? "Next song" : "Carry on";
+  if (!ok.hidden) ok.focus();
+}
+
+function rankedPlayers() {
+  return playerList().slice().sort(byScore);
+}
+
+/* ─────────────────── the ending, in two parts ───────────────────
+   The winner on their own first, then the table. */
 function showEnd() {
-  if (endShownFor === G.winnerId) return;
-  endShownFor = G.winnerId || "done";
-  stopAudio();
-  const ps = playerList().sort((a, b) =>
-    placedCount(b) - placedCount(a) || (b.tokens || 0) - (a.tokens || 0));
+  const fresh = endShownFor !== (G.winnerId || "done");
+  if (fresh) {
+    endShownFor = G.winnerId || "done";
+    endStage = "win";
+    stopAudio();
+  }
+  const ps = rankedPlayers();
   const win = player(G.winnerId) || ps[0];
-  $("end-title").textContent = multiplayer()
-    ? (win ? (win.id === myId ? "You win!" : `${win.name} wins`) : "Game over")
-    : "You filled your timeline.";
+  $("overlay-end").hidden = false;
+  $("end-victory").hidden = endStage !== "win";
+  $("end-ranks").hidden = endStage !== "ranks";
+
+  if (endStage === "win") {
+    fillAvatar($("win-avatar"), win);
+    $("win-kicker").textContent = multiplayer() ? "Winner" : "Timeline complete";
+    $("end-title").textContent = !multiplayer() ? "You filled your timeline"
+      : win ? (win.id === myId ? "You win!" : `${win.name} wins!`) : "Game over";
+    const song = avatarSong(win);
+    const tail = song ? ` Still carrying ${song.title}.` : "";
+    $("win-sub").textContent = win
+      ? `${plural(placedCount(win), "card")} placed${
+          win.tokens ? `, ${plural(win.tokens, "token")} left over` : ""}.${
+          multiplayer() ? tail : ""}`
+      : "";
+    $("btn-see-ranks").textContent = multiplayer() ? "Final rankings" : "How you did";
+    $("btn-see-ranks").focus();
+    return;
+  }
 
   const box = $("end-stats");
   box.innerHTML = "";
   if (multiplayer()) {
     box.className = "end-stats end-table";
-    for (const p of ps) {
+    ps.forEach((p, i) => {
       const row = el("div", "end-row" + (p.id === myId ? " is-me" : ""));
+      row.appendChild(el("span", "er-rank", `${i + 1}.`));
+      row.appendChild(Object.assign(avatarNode(p, "sm"), { className: "avatar avatar-sm er-face" }));
       row.appendChild(el("span", "er-name", p.name));
-      row.appendChild(el("span", "er-val", `${placedCount(p)} cards`));
-      row.appendChild(el("span", "er-val er-tok", `${p.tokens || 0} tokens`));
+      row.appendChild(el("span", "er-val", plural(placedCount(p), "card")));
+      row.appendChild(el("span", "er-val er-tok", plural(p.tokens || 0, "token")));
       box.appendChild(row);
-    }
+    });
   } else {
     box.className = "end-stats";
     const p = player("solo");
@@ -911,9 +1376,81 @@ function showEnd() {
       box.appendChild(d);
     });
   }
+  $("ranks-title").textContent = multiplayer() ? "Final rankings" : "How you did";
   $("btn-again").textContent = multiplayer() ? (isHost() ? "Back to the lobby" : "Close") : "Play again";
-  $("overlay-end").hidden = false;
   $("btn-again").focus();
+}
+
+/* ─────────────────── the playlist ───────────────────
+   Every record that came up: the ones dealt out at the start and every one
+   played since, in the order the deck gave them, plus anything a mid-game
+   joiner was dealt off the far end. */
+function gameSongs() {
+  const out = [], have = new Set();
+  const add = sg => { if (sg && !have.has(sg.id)) { have.add(sg.id); out.push(sg); } };
+  const d = deck();
+  const upto = Math.min(d.length, Math.max(0, G.deckIdx | 0));
+  for (let i = 0; i < upto; i++) add(d[i]);
+  for (const p of playerList()) for (const id of cardIds(p)) add(BY_ID.get(id));
+  return out;
+}
+
+let playlist = null;          // the lazily imported playlist.js
+let exportSongs = [];
+
+async function openExport() {
+  exportSongs = gameSongs();
+  ytmStep = spStep = 0;
+  if (!playlist) playlist = await import("./playlist.js");
+  const spotify = await playlist.spotifyConfigured();
+  $("exp-count").textContent = `${plural(exportSongs.length, "song")} came up, oldest first.`;
+  $("exp-list").value = playlist.lines(exportSongs);
+  $("btn-exp-spotify").textContent = spotify
+    ? "Make a Spotify playlist" : "Find these on Spotify";
+  $("btn-exp-spotify").disabled = false;
+  $("btn-exp-ytm").textContent = "Find these on YouTube Music";
+  $("exp-note").innerHTML = spotify
+    ? "Spotify will ask you to sign in, then the playlist is made for you."
+    : "These buttons walk you through the songs one tab at a time, and the list "
+      + "below pastes into any playlist importer. To have Spotify build it for "
+      + "you instead, put a client id in <code>app/playlist-config.js</code> and "
+      + "register this exact redirect URI with it:<br><code class=\"exp-uri\">"
+      + esc(playlist.redirectUri()) + "</code>";
+  $("overlay-export").hidden = false;
+  $("btn-close-export").focus();
+}
+
+/** One tab at a time, because a browser blocks twenty pop-ups at once. */
+function stepThrough(which) {
+  if (!playlist || !exportSongs.length) return;
+  const n = which === "ytm" ? ytmStep : spStep;
+  const song = exportSongs[n];
+  if (!song) return;
+  window.open(which === "ytm" ? playlist.ytmSearch(song) : playlist.spotifySearch(song),
+              "_blank", "noopener");
+  const next = n + 1;
+  if (which === "ytm") ytmStep = next; else spStep = next;
+  const btn = which === "ytm" ? $("btn-exp-ytm") : $("btn-exp-spotify");
+  btn.textContent = next >= exportSongs.length
+    ? "That was the last one" : `Next song (${next + 1} of ${exportSongs.length})`;
+}
+
+async function makeSpotifyPlaylist() {
+  if (!playlist) return;
+  if (!playlist.spotifyReady()) return stepThrough("spotify");
+  const btn = $("btn-exp-spotify");
+  btn.disabled = true;
+  const name = multiplayer() ? `Timeline — room ${room.code}` : "Timeline";
+  try {
+    const url = await playlist.toSpotify(exportSongs, name, msg => {
+      $("exp-note").textContent = msg;
+    });
+    $("exp-note").innerHTML = `Playlist made. <a href="${esc(url)}" target="_blank" rel="noopener">Open it in Spotify</a>.`;
+    btn.textContent = "Done";
+  } catch (err) {
+    $("exp-note").textContent = "Spotify said no: " + ((err && err.message) || err);
+    btn.disabled = false;
+  }
 }
 
 /* ═══════════════════════ AUDIO ═══════════════════════ */
@@ -1053,18 +1590,47 @@ $("btn-copy-link").addEventListener("click", async () => {
   catch (_) { $("btn-copy-link").textContent = url; }
   setTimeout(() => { $("btn-copy-link").textContent = "Copy the link"; }, 2500);
 });
-for (const id of ["opt-target", "opt-naming", "opt-bank"]) {
+for (const id of ["opt-target", "opt-naming", "opt-pvp", "opt-bank"]) {
   $(id).addEventListener("change", () => {
     // Lobby only: changing the deck once the cards are dealt would reshuffle
     // the running order underneath a game in progress.
     if (multiplayer() && isHost() && G && G.phase === "lobby") {
-      room.update({ settings: { target: intOr($("opt-target").value, 10),
-                                naming: $("opt-naming").value === "on",
-                                bank: bankOr($("opt-bank").value).id,
-                                seed: G.settings.seed } });
+      room.update({ settings: Object.assign(lobbySettings(), { seed: G.settings.seed }) });
     }
   });
 }
+$("btn-intro-go").addEventListener("click", startFirstRound);
+$("btn-guess").addEventListener("click", submitGuess);
+for (const id of ["in-title", "in-artist"]) {
+  $(id).addEventListener("input", () => {
+    if (!$("btn-guess").hidden) {
+      const mine = (G && G.guesses && G.guesses[myId]) || null;
+      $("btn-guess").disabled = !!(mine && mine.ok) || !guessTyped();
+    }
+  });
+}
+$("btn-token-steal").addEventListener("click", startTokenSteal);
+$("btn-call-final").addEventListener("click", callFinalVote);
+$("btn-steal-ok").addEventListener("click", () => {
+  if (G && G.tokenSteal) endTokenSteal(); else nextTurn();
+});
+$("btn-see-ranks").addEventListener("click", () => { endStage = "ranks"; render(); });
+$("btn-export").addEventListener("click", () => openExport().catch(err => {
+  $("exp-note").textContent = "Could not build the list: " + ((err && err.message) || err);
+  $("overlay-export").hidden = false;
+}));
+$("btn-close-export").addEventListener("click", () => { $("overlay-export").hidden = true; });
+$("btn-exp-spotify").addEventListener("click", makeSpotifyPlaylist);
+$("btn-exp-ytm").addEventListener("click", () => stepThrough("ytm"));
+$("btn-exp-copy").addEventListener("click", async () => {
+  const b = $("btn-exp-copy");
+  try { await navigator.clipboard.writeText($("exp-list").value); b.textContent = "Copied"; }
+  catch (_) { $("exp-list").select(); b.textContent = "Press ⌘/Ctrl-C"; }
+  setTimeout(() => { b.textContent = "Copy the list"; }, 2500);
+});
+$("btn-exp-csv").addEventListener("click", () => {
+  if (playlist) playlist.download("timeline-songs.csv", playlist.csv(exportSongs), "text/csv");
+});
 
 $("btn-start").addEventListener("click", startSolo);
 $("btn-play").addEventListener("click", togglePlay);
@@ -1074,11 +1640,14 @@ $("btn-count").addEventListener("click", countAsCorrect);
 $("btn-next").addEventListener("click", nextTurn);
 $("btn-skip").addEventListener("click", skipTurn);
 $("btn-again").addEventListener("click", async () => {
+  $("overlay-export").hidden = true;
   if (!multiplayer()) { $("overlay-end").hidden = true; soloSetup(); return; }
   if (isHost()) {
     await mutate(cur => {
       cur.phase = "lobby"; cur.result = null; cur.pick = null;
       cur.winnerId = null; cur.seed = C.newSeed();
+      cur.guesses = null; cur.steal = null; cur.tokenSteal = null;
+      cur.vote = null; cur.voteRound = null; cur.finalRound = null;
       for (const p of vals(cur.players)) { cur.players[p.id].ready = false; }
       return cur;
     });
@@ -1090,6 +1659,9 @@ $("btn-restart").addEventListener("click", () => {
   if (multiplayer()) leaveRoom(); else { stopAudio(); G = null; show("screen-mode"); }
 });
 $("btn-settings").addEventListener("click", () => {
+  // The room code lives here too, for when somebody asks mid-game.
+  $("set-room").hidden = !multiplayer();
+  if (multiplayer()) $("set-room-code").textContent = room.code;
   $("opt-preview-len").value = String(P.previewLen);
   $("opt-volume").value = String(P.volume);
   $("opt-strict").value = String(P.strict);
@@ -1103,13 +1675,27 @@ $("btn-close-settings").addEventListener("click", () => {
   audio.volume = P.volume;
   savePrefs();
 });
+$("btn-copy-room").addEventListener("click", async () => {
+  const b = $("btn-copy-room");
+  const url = location.href.split("#")[0].split("?")[0] + "?room=" + (room ? room.code : "");
+  try { await navigator.clipboard.writeText(url); b.textContent = "Link copied"; }
+  catch (_) { b.textContent = "Copy failed"; }
+  setTimeout(() => { b.textContent = "Copy the link"; }, 2500);
+});
 $("opt-volume").addEventListener("input", e => {
   P.volume = numOr(e.target.value, 0.8); audio.volume = P.volume; savePrefs();
 });
 
 document.addEventListener("keydown", e => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
-  if (!$("overlay-settings").hidden) return;
+  if (!$("overlay-settings").hidden || !$("overlay-export").hidden) return;
+  if (!$("overlay-steal").hidden) {
+    if ((e.key === "Enter" || e.key === " ") && !$("btn-steal-ok").hidden) {
+      e.preventDefault();
+      if (G && G.tokenSteal) endTokenSteal(); else nextTurn();
+    }
+    return;
+  }
   if (!$("overlay").hidden) {
     if ((e.key === "Enter" || e.key === " ") && !$("btn-next").hidden) { e.preventDefault(); nextTurn(); }
     if (e.key.toLowerCase() === "c" && !$("btn-count").hidden) { e.preventDefault(); countAsCorrect(); }
@@ -1118,7 +1704,18 @@ document.addEventListener("keydown", e => {
   if (!$("overlay-end").hidden) return;
   if (!$("screen-setup").hidden) { if (e.key === "Enter") { e.preventDefault(); startSolo(); } return; }
   if (!$("screen-join").hidden) { if (e.key === "Enter") { e.preventDefault(); joinRoom(); } return; }
+  if (!$("screen-intro").hidden) {
+    if (e.key === "Enter" && !$("btn-intro-go").hidden) { e.preventDefault(); startFirstRound(); }
+    return;
+  }
   if ($("screen-game").hidden) return;
+  // Enter in the naming boxes sends whichever submission is yours to send.
+  if (e.key === "Enter" && typing && /^in-(title|artist)$/.test(e.target.id)) {
+    e.preventDefault();
+    if (isMine()) { if (!$("btn-submit").disabled) submit(); }
+    else if (!$("btn-guess").hidden && !$("btn-guess").disabled) submitGuess();
+    return;
+  }
   if (e.key === " " && !typing) { e.preventDefault(); togglePlay(); }
   if (e.key === "Enter" && !typing && !$("btn-submit").disabled) { e.preventDefault(); submit(); }
   if (e.key >= "1" && e.key <= "9" && !typing && isMine()) {
@@ -1152,6 +1749,9 @@ window.addEventListener("pagehide", () => { if (room) room.detach(); });
       aliases: () => aliases,
       clearAliases: () => { aliases = {}; C.saveAliases(aliases); },
       countAsCorrect, submit, nextTurn, skipTurn, chooseSlot, render, startSolo,
+      submitGuess, startTokenSteal, takeCard, endTokenSteal, startFirstRound,
+      callFinalVote, castVote, beginGame, gameSongs,
+      avatarSong, setMe: id => { myId = id; },
       hasNearMiss: r => C.hasNearMiss(r, G && G.settings.naming !== false),
       currentSong, boardOf, player, placedCount, playerList, focusPlayer,
       isMine: () => isMine(), isHost: () => isHost(), myId: () => myId,

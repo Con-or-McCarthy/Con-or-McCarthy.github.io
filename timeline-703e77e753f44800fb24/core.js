@@ -168,3 +168,42 @@ export function hasNearMiss(r, naming) {
   return !!(naming && r && !r.overridden &&
             ((r.titleIn && !r.titleOk) || (r.artistIn && !r.artistOk)));
 }
+
+/* ───────────────── naming, on its own ─────────────────
+   The turn player's submission goes through judge() above, which also needs a
+   slot and a board. A player trying to steal has neither — they are only
+   naming the song — so the same matching lives here as well, and both paths
+   use the one implementation. */
+export function judgeName({ song, titleIn, artistIn, strict, alias }) {
+  const al = alias || { t: [], a: [] };
+  const titleOk = !!(titleIn &&
+    namesIt(titleIn, song.title, (song.altT || []).concat(al.t), false, strict));
+  const artistOk = !!(artistIn &&
+    namesIt(artistIn, song.artist, (song.altA || []).concat(al.a), true, strict));
+  return { titleOk, artistOk, ok: titleOk && artistOk,
+           titleIn: titleIn || "", artistIn: artistIn || "" };
+}
+
+/* ───────────────── who steals the card ─────────────────
+   Called with the room as it stands at the moment the reveal is dismissed, so
+   a "close enough" the turn player has just pressed is already counted.
+
+     hard  the turn player put the card in the wrong gap, and somebody else
+           named it — that somebody takes the card.
+     easy  the turn player did not name it, and somebody else did — the card
+           goes to them whether the year was right or not.
+
+   Guesses carry the order the database accepted them in, not a clock reading,
+   so "first past the post" means the same thing on every device. */
+export function stealWinner({ result, guesses, mode }) {
+  if (!result || !mode || mode === "off") return null;
+  const triggered = mode === "hard" ? !result.yearOk : !result.named;
+  if (!triggered) return null;
+  const in_ = Object.values(guesses || {})
+    .filter(g => g && g.ok && g.id !== result.by)
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+  return in_[0] || null;
+}
+
+/** A vote needs two thirds of the people still in the room. */
+export const votesNeeded = n => Math.max(1, Math.ceil((n * 2) / 3));
