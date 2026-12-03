@@ -95,7 +95,6 @@ let endShownFor = null;
 let freshId = null;                 // card to animate in, once
 let seen = { phase: null, placed: null, owner: null };
 let endStage = "win";               // the winner alone, then the table
-let ytmStep = 0, spStep = 0;        // how far through the one-by-one exports
 
 const multiplayer = () => !!room;
 const isMine = () => !G || G.turn === myId;
@@ -1400,44 +1399,55 @@ let exportSongs = [];
 
 async function openExport() {
   exportSongs = gameSongs();
-  ytmStep = spStep = 0;
   if (!playlist) playlist = await import("./playlist.js");
   const spotify = await playlist.spotifyConfigured();
   $("exp-count").textContent = `${plural(exportSongs.length, "song")} came up, oldest first.`;
-  $("exp-list").value = playlist.lines(exportSongs);
-  $("btn-exp-spotify").textContent = spotify
-    ? "Make a Spotify playlist" : "Find these on Spotify";
+  renderExportList();
+  $("btn-exp-spotify").hidden = !spotify;
   $("btn-exp-spotify").disabled = false;
-  $("btn-exp-ytm").textContent = "Find these on YouTube Music";
+  $("btn-exp-spotify").textContent = "Make a Spotify playlist";
   $("exp-note").innerHTML = spotify
-    ? "Spotify will ask you to sign in, then the playlist is made for you."
-    : "These buttons walk you through the songs one tab at a time, and the list "
-      + "below pastes into any playlist importer. To have Spotify build it for "
-      + "you instead, put a client id in <code>app/playlist-config.js</code> and "
-      + "register this exact redirect URI with it:<br><code class=\"exp-uri\">"
+    ? "Each button opens that song in a new tab. Or let Spotify build the whole "
+      + "playlist — it will ask you to sign in first."
+    : "Each button opens that song in a new tab. To have Spotify build the whole "
+      + "playlist instead, put a client id in <code>app/playlist-config.js</code> "
+      + "and register this exact redirect URI with it:<br><code class=\"exp-uri\">"
       + esc(playlist.redirectUri()) + "</code>";
   $("overlay-export").hidden = false;
   $("btn-close-export").focus();
 }
 
-/** One tab at a time, because a browser blocks twenty pop-ups at once. */
-function stepThrough(which) {
-  if (!playlist || !exportSongs.length) return;
-  const n = which === "ytm" ? ytmStep : spStep;
-  const song = exportSongs[n];
-  if (!song) return;
-  window.open(which === "ytm" ? playlist.ytmSearch(song) : playlist.spotifySearch(song),
-              "_blank", "noopener");
-  const next = n + 1;
-  if (which === "ytm") ytmStep = next; else spStep = next;
-  const btn = which === "ytm" ? $("btn-exp-ytm") : $("btn-exp-spotify");
-  btn.textContent = next >= exportSongs.length
-    ? "That was the last one" : `Next song (${next + 1} of ${exportSongs.length})`;
+/** Every song, each with a way straight into either app. Real links rather
+ *  than buttons that call window.open: a pop-up blocker never sees them, and
+ *  they can be middle-clicked or copied like any other link. */
+function renderExportList() {
+  const ol = $("exp-songs");
+  ol.innerHTML = "";
+  const link = (song, href, label, cls) => {
+    const a = el("a", "exp-link " + cls, label);
+    a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.setAttribute("aria-label", `Find ${song.title} by ${song.artist} on ${label}`);
+    return a;
+  };
+  for (const song of exportSongs) {
+    const li = el("li", "exp-song");
+    li.appendChild(el("b", "exp-year", String(song.year)));
+    const text = el("div", "exp-text");
+    text.appendChild(el("span", "exp-t", song.title));
+    text.appendChild(el("span", "exp-a", song.artist));
+    li.appendChild(text);
+    const links = el("div", "exp-links");
+    links.appendChild(link(song, playlist.spotifySearch(song), "Spotify", "exp-sp"));
+    links.appendChild(link(song, playlist.ytmSearch(song), "YT Music", "exp-yt"));
+    li.appendChild(links);
+    ol.appendChild(li);
+  }
 }
 
 async function makeSpotifyPlaylist() {
-  if (!playlist) return;
-  if (!playlist.spotifyReady()) return stepThrough("spotify");
+  if (!playlist || !playlist.spotifyReady()) return;
   const btn = $("btn-exp-spotify");
   btn.disabled = true;
   const name = multiplayer() ? `Timeline — room ${room.code}` : "Timeline";
@@ -1621,11 +1631,22 @@ $("btn-export").addEventListener("click", () => openExport().catch(err => {
 }));
 $("btn-close-export").addEventListener("click", () => { $("overlay-export").hidden = true; });
 $("btn-exp-spotify").addEventListener("click", makeSpotifyPlaylist);
-$("btn-exp-ytm").addEventListener("click", () => stepThrough("ytm"));
 $("btn-exp-copy").addEventListener("click", async () => {
   const b = $("btn-exp-copy");
-  try { await navigator.clipboard.writeText($("exp-list").value); b.textContent = "Copied"; }
-  catch (_) { $("exp-list").select(); b.textContent = "Press ⌘/Ctrl-C"; }
+  const text = playlist ? playlist.lines(exportSongs) : "";
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; }
+  catch (_) {
+    // no clipboard permission (or no https): the old way still works
+    const ta = el("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;top:-1000px;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { ok = document.execCommand("copy"); } catch (_2) {}
+    ta.remove();
+  }
+  b.textContent = ok ? "Copied" : "Could not copy";
   setTimeout(() => { b.textContent = "Copy the list"; }, 2500);
 });
 $("btn-exp-csv").addEventListener("click", () => {

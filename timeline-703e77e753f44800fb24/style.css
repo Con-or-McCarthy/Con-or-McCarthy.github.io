@@ -537,18 +537,49 @@ kbd{background:var(--surf-3); border:1px solid var(--line); border-bottom-width:
 
 /* ───────────── playlist export ───────────── */
 .endcard-wide{max-width:560px}
+/* the playlist button gets its own row, so no label is ever clipped */
 .exp-actions{display:grid; grid-template-columns:1fr 1fr; gap:.5rem}
+.exp-actions .btn{min-width:0; overflow:hidden; text-overflow:ellipsis}
+#btn-exp-spotify{grid-column:1/-1}
 .exp-uri{
   display:block; margin-top:.4rem; padding:.4rem .55rem; border-radius:var(--r-sm);
   background:var(--surf); border:1px solid var(--line); color:var(--amber);
   font-size:.72rem; overflow-wrap:anywhere; user-select:all;
 }
-.exp-list{
-  font:inherit; font-size:.78rem; line-height:1.5; color:var(--tx-dim);
-  background:var(--surf); border:1px solid var(--line); border-radius:var(--r-sm);
-  padding:.6rem .7rem; width:100%; resize:vertical; white-space:pre;
+/* every song, with a way straight into either app */
+.exp-songs{
+  list-style:none; margin:0; padding:.2rem; text-align:left;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:.35rem; max-height:min(46vh,24rem);
+  overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable;
+  scrollbar-width:thin;
 }
-.exp-list:focus{outline:none; border-color:var(--pri)}
+.exp-songs::-webkit-scrollbar{width:9px}
+.exp-songs::-webkit-scrollbar-thumb{background:var(--surf-3); border-radius:99px}
+.exp-song{
+  /* a grid item will not shrink past its content unless told to, and the
+     long titles are what would push the links off the edge */
+  min-width:0;
+  display:flex; align-items:center; gap:.6rem; padding:.45rem .55rem;
+  background:var(--surf); border:1px solid var(--line-soft); border-radius:var(--r-sm);
+}
+.exp-year{
+  flex:0 0 auto; font-size:.8rem; font-variant-numeric:tabular-nums;
+  color:var(--amber); font-weight:700; width:2.6rem;
+}
+.exp-text{flex:1; min-width:0; display:flex; flex-direction:column; line-height:1.25}
+.exp-t{font-size:.82rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.exp-a{font-size:.72rem; color:var(--tx-faint); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.exp-links{flex:0 0 auto; display:flex; gap:.35rem}
+.exp-link{
+  font:inherit; font-size:.7rem; font-weight:600; text-decoration:none;
+  padding:.3rem .55rem; border-radius:99px; white-space:nowrap;
+  border:1px solid var(--line); background:var(--surf-2); color:var(--tx-dim);
+  transition:background .14s, border-color .14s, color .14s;
+}
+.exp-link:hover{background:var(--surf-3)}
+.exp-link:focus-visible{outline:2px solid var(--pri-2); outline-offset:2px}
+.exp-sp:hover{border-color:#1db954; color:#1ed760}
+.exp-yt:hover{border-color:#ff3d3d; color:#ff6b6b}
 .set-room{
   display:flex; align-items:center; gap:.6rem; padding:.55rem .75rem;
   background:var(--surf); border:1px solid var(--line-soft); border-radius:var(--r-sm);
@@ -560,4 +591,7 @@ kbd{background:var(--surf-3); border:1px solid var(--line); border-bottom-width:
 @media (max-width:620px){
   .exp-actions{grid-template-columns:1fr}
   .steal-faces{gap:.6rem}
+  .exp-song{flex-wrap:wrap; gap:.3rem .5rem}
+  .exp-text{flex:1 0 60%}
+  .exp-links{width:100%; justify-content:flex-end}
 }

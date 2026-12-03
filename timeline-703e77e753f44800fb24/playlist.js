@@ -1,16 +1,17 @@
 /* playlist.js — getting the songs you just heard out of the game.
 
-   Two routes, because a page served off GitHub Pages has no server of its own:
+   Three routes, because a page served off GitHub Pages has no server of its own:
 
+     * a search link per song into either app, which needs nothing at all;
      * a plain list, to copy or download, which every playlist importer eats;
      * a real Spotify playlist, if you have put a client id in
        playlist-config.js. That uses the authorisation-code flow with PKCE,
        which is the one Spotify blesses for a page with no back end — no
        client secret is involved, and nothing is stored anywhere but this tab.
 
-   YouTube Music has no equivalent: creating a playlist there needs the
-   YouTube Data API behind a Google OAuth client, and its own project setup.
-   So for that one the page walks you through the searches instead.
+   YouTube Music has no equivalent to the third: creating a playlist there
+   needs the YouTube Data API behind a Google OAuth client, and its own
+   project setup. So that one stays a link per song.
 
    Loaded only when somebody presses Export, so the game itself carries none
    of this weight. */

@@ -14,4 +14,4 @@
      3. copy the Client ID in here.
 
    There is no client secret: the page uses PKCE, so the id is safe to ship. */
-export const spotifyClientId = "";
+export const spotifyClientId = "7ba2df4cd1e046d796bf0a9f3fcb8fcc";
