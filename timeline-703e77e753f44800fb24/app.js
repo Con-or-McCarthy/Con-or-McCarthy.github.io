@@ -19,15 +19,27 @@ const intOr = (v, fallback) => { const n = parseInt(v, 10); return Number.isFini
 const numOr = (v, fallback) => { const n = parseFloat(v); return Number.isFinite(n) ? n : fallback; };
 
 /* ─────────────────────────── songs ───────────────────────────
-   The data file holds more than one deck — English-language hits and
-   Spanish-language ones — and a game plays whichever its settings name.
-   Cards are looked up across all of them, so a game already under way
-   still renders if the setting changes underneath it. */
+   The data file holds several decks — English-language hits, Spanish-language
+   hits, the two mixed together, and Christmas songs — and a game plays
+   whichever its settings name. Cards are looked up across all of them, so a
+   game already under way still renders if the setting changes underneath it. */
 const ALL_SONGS = (window.SONG_DATA || []).filter(s => s && s.year && (s.preview || s.dz));
 const BY_ID = new Map(ALL_SONGS.map(s => [s.id, s]));
 
-const BANK_LABELS = { en: "English-language hits", es: "Spanish-language hits" };
+const BANK_LABELS = {
+  en: "English-language hits",
+  es: "Spanish-language hits",
+  spanglish: "Spanglish hits, half in each language",
+  xmas: "Christmas songs",
+};
 const DEFAULT_BANK = "en";
+
+/** Whether a card belongs to a deck. A song can be in more than one: the
+ *  Spanglish deck is built out of cards the English and Spanish decks already
+ *  hold, so the data file stores each one once and lists the decks that borrow
+ *  it in 'also'. */
+const inBank = (s, id) => (s.bank || DEFAULT_BANK) === id
+                       || (s.also || []).indexOf(id) >= 0;
 /** Six faces fit the introduction screen two rows at a time; net.js keeps the
  *  same number, and is the one that actually turns a seventh person away. */
 const MAX_PLAYERS = 6;
@@ -35,7 +47,7 @@ const MAX_PLAYERS = 6;
 /** Every deck there are songs for, in a fixed order, with a line about each. */
 const BANKS = Object.keys(BANK_LABELS)
   .map(id => {
-    const songs = ALL_SONGS.filter(s => (s.bank || DEFAULT_BANK) === id);
+    const songs = ALL_SONGS.filter(s => inBank(s, id));
     if (!songs.length) return null;
     const years = songs.map(s => s.year);
     return { id, label: BANK_LABELS[id], songs,
